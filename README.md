@@ -16,6 +16,27 @@ Night Watch is a deterministic, concurrency-safe HTTP fraud rule engine built wi
 
 ---
 
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| **Language** | Python 3.13 |
+| **Web Framework** | FastAPI |
+| **ASGI Server** | Uvicorn (`uvicorn[standard]`) |
+| **Concurrency & State** | Python `asyncio` (`asyncio.Condition`, `asyncio.Lock`), in-memory per-session isolation |
+| **Validation & Parsing** | Custom strict schema/type validators, Pydantic (`>=2.0.0`), deterministic regex/AST rule compiler |
+| **Testing** | Pytest, HTTPX (`ASGITransport` async integration, concurrency & differential tests) |
+| **Deployment** | Railway (Railpack, `Procfile` / `railway.json`) |
+
+---
+
+## AI & Development Tooling
+
+- **Runtime Execution:** Zero external LLM API calls on the `/decide` request path — rules are compiled deterministically in-memory in sub-millisecond time to guarantee consistency and stay well within the 8-second per-request timeout.
+- **AI Tools Used in Development:** **Antigravity** (Google Deepmind) and **Puku 2.8** were used during architecture design, natural-English rule compiler implementation, edge-case auditing, and automated test generation.
+
+---
+
 ## Project Structure
 
 | File | Responsibility |
@@ -53,4 +74,4 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 python -m pytest -v
 ```
 
-The test suite (`tests/test_night_watch.py`, `tests/test_compiler_wording.py`, `tests/test_compiler_wording_round2.py`, and `tests/test_audit_edge_cases.py`) verifies **139 test cases** covering Night 0 replay, all 49 features, rule compiler wording variants, 30-request concurrent bursts, OOO gap timeouts, idempotency, validation errors, and randomized differential verification against a brute-force reference oracle.
+The test suite (`tests/test_night_watch.py`, `tests/test_compiler_wording.py`, `tests/test_compiler_wording_round2.py`, and `tests/test_audit_edge_cases.py`) verifies **140 test cases** covering Night 0 replay, all 49 features, rule compiler wording variants, 30-request concurrent bursts, OOO gap timeouts, idempotency, validation errors, winning-decision `reason_codes` filtering, and randomized differential verification against a brute-force reference oracle.
