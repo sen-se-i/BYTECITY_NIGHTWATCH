@@ -329,6 +329,8 @@ def _split_top_level(s: str, mode: str) -> list[str]:
 
         if sep_text in ("or", ", or") and _OR_NON_CONJ_FOLLOW.match(tail):
             continue
+        if sep_text in ("or", "and") and _NOUN_TAIL.search(prefix.rstrip()) and _NOUN_HEAD.match(tail):
+            continue
         if sep_text == "and" and _AND_NON_CONJ_FOLLOW.match(tail):
             continue
         if _inside_open_list_clause(prefix, tail):
@@ -447,6 +449,29 @@ def _parse_value_list(raw: str, quotes: list[str]) -> list[Any]:
     return values
 
 
+_EVENT_NOUNS = (
+    r"(?:transfers?|logins?|mfs cash-?outs?|mfs cash outs?|card payments?|bill payments?|"
+    r"password resets?|device changes?|sim swaps?|salary credits?|incoming remittances?|beneficiary adds?)"
+)
+_NOUN_TAIL = re.compile(r"\b" + _EVENT_NOUNS + r"\s*$")
+_NOUN_HEAD = re.compile(r"^" + _EVENT_NOUNS + r"\b")
+
+_EXCLUDES_CURRENT = re.compile(
+    r"\b(?:not counting|does not count|do not count|doesn't count|excluding|without|not including|not counted|isn't counted)\b"
+)
+_INCLUDES_CURRENT = re.compile(
+    r"\b(?:including (?:this|the current|the present|it)|"
+    r"(?:this|the current) (?:one|event)(?: also)? (?:is )?(?:included|counts?|counted)|"
+    r"also counts?|counts too|counting this|current event included)\b"
+)
+
+
+def _includes_current(low: str) -> bool:
+    if _EXCLUDES_CURRENT.search(low):
+        return False
+    return bool(_INCLUDES_CURRENT.search(low))
+
+
 def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool | None]:
     """Map an English fact/feature subject phrase to exact §2 keyword.
 
@@ -484,7 +509,7 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
             return "counterparty.confirmed_fraud", False
         return "counterparty.confirmed_fraud", True
 
-    if ("never paid before" in low or "new payee" in low or "first time paying" in low or "never sent money to" in low or "payee is new" in low):
+    if ("never paid before" in low or "new payee" in low or "first time paying" in low or "never sent money to" in low or "payee is new" in low) and not re.search(r"\b(?:sum|total|number of|largest|how many|maximum)\b", low):
         if "not " in low:
             return "counterparty.is_new", False
         return "counterparty.is_new", True
@@ -561,7 +586,7 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
 
     # Payee / counterparty sender count features
     if ("payee" in low or "same payee" in low or "recipient" in low) and ("senders" in low or "payers" in low or "different account" in low or "distinct account" in low or "accounts" in low):
-        if "including this" in low or "also counts" in low or "counts too" in low or "including current" in low:
+        if _includes_current(low):
             if win == 15:
                 return "f.senders_15m", None
             if win == 30:
@@ -630,7 +655,7 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
 
     # Outgoing sum features
     if ("sum" in low or "total amount" in low or "total outgoing" in low or "spent" in low) and ("outgoing" in low or "amount" in low):
-        if "including this" in low or "also counts" in low or "including the current" in low or "counts too" in low:
+        if _includes_current(low):
             if win in (None, 30):
                 return "f.out_sum_30m_inc", None
         elif win in (15, 30, 60, 90):
@@ -745,6 +770,8 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
 
     # Special shorthand boolean facts without explicit comparison operator
     if not has_explicit_op:
+        if re.search(r"\bpaid before\b", low) and not re.search(r"\bnever\b", low):
+            return {"fact": "counterparty.is_new", "op": "eq", "value": False}
         if re.search(r"\b(?:never paid before|never sent money to before|payee is new)\b", low):
             neg = "not " in low.split("payee")[0] if "payee" in low else False
             return {"fact": "counterparty.is_new", "op": "eq", "value": not neg}
@@ -832,8 +859,14 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
         (r"(?:more than|greater than|exceeds|exceed|higher than|older than|>)\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "gt"),
         (r"(?:less than|fewer than|smaller than|<)\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "lt"),
     ]
+    best = None
     for pat, op in num_boundary_patterns:
-        mb = re.search(pat, s_no_paren, flags=re.IGNORECASE)
+        for cand in re.finditer(pat, s_no_paren, flags=re.IGNORECASE):
+            key = (cand.end(), -cand.start())
+            if best is None or key > best[0]:
+                best = (key, op, cand)
+    if best is not None:
+        op, mb = best[1], best[2]
         if mb:
             val = int(mb.group(1))
             # Check if the number is actually a boundary vs the window! If removing it still lets us map the feature+window, use it.
