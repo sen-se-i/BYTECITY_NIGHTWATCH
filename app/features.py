@@ -293,6 +293,8 @@ def _compute_builtin(
         if not is_strict_number(amt) or not is_strict_number(avg_out):
             return None
         denom = max(1, avg_out)
+        if is_strict_int(amt) and is_strict_int(avg_out):
+            return (amt * 100) // denom
         return math.floor((amt * 100) / denom)
 
     if ev_type != "TRANSFER":

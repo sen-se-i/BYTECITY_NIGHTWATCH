@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -129,7 +130,7 @@ def parse_optional_date(val: Any) -> date | None:
     """Parse strict YYYY-MM-DD date or None."""
     if val is None:
         return None
-    if not isinstance(val, str) or len(val) != 10:
+    if not isinstance(val, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
         raise NightWatchError(400, "INVALID_FIELD")
     try:
         return date.fromisoformat(val)

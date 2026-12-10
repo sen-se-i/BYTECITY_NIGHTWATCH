@@ -26,11 +26,15 @@ async def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _reject_json_constant(constant: str) -> Any:
+    raise ValueError(f"Invalid JSON constant: {constant}")
+
+
 @app.post("/decide")
 async def decide(request: Request) -> JSONResponse:
     raw_bytes = await request.body()
     try:
-        payload: Any = json.loads(raw_bytes)
+        payload: Any = json.loads(raw_bytes, parse_constant=_reject_json_constant)
     except (ValueError, UnicodeDecodeError):
         return JSONResponse(status_code=400, content={"error": "MALFORMED_JSON"})
 

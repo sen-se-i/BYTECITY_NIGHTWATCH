@@ -29,6 +29,7 @@ class PendingSlot:
     canonical: str
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     result: tuple[int, dict[str, Any]] | None = None
+    cancelled: bool = False
 
 
 class SessionState:
@@ -72,27 +73,32 @@ class SessionManager:
         loop = asyncio.get_running_loop()
 
         async with session.cond:
-            # 1. Duplicate or mismatch of already-processed seq
-            if seq in session.processed:
-                stored_canon, st, body = session.processed[seq]
-                if stored_canon != canonical:
-                    raise NightWatchError(409, "PAYLOAD_MISMATCH")
-                return st, body
+            while True:
+                # 1. Duplicate or mismatch of already-processed seq
+                if seq in session.processed:
+                    stored_canon, st, body = session.processed[seq]
+                    if stored_canon != canonical:
+                        raise NightWatchError(409, "PAYLOAD_MISMATCH")
+                    return st, body
 
-            # 2. Already abandoned seq (stale)
-            if seq < session.next_expected_seq or seq in session.skipped_seqs:
-                raise NightWatchError(409, "STALE_SEQ")
+                # 2. Already abandoned seq (stale)
+                if seq < session.next_expected_seq or seq in session.skipped_seqs:
+                    raise NightWatchError(409, "STALE_SEQ")
 
-            # 3. Duplicate or mismatch of currently buffered pending seq
-            if seq in session.pending:
-                slot = session.pending[seq]
-                if slot.canonical != canonical:
-                    raise NightWatchError(409, "PAYLOAD_MISMATCH")
-                done_ev = slot.done_event
-                while not done_ev.is_set():
-                    await session.cond.wait()
-                assert slot.result is not None
-                return slot.result
+                # 3. Duplicate or mismatch of currently buffered pending seq
+                if seq in session.pending:
+                    slot = session.pending[seq]
+                    if slot.canonical != canonical:
+                        raise NightWatchError(409, "PAYLOAD_MISMATCH")
+                    done_ev = slot.done_event
+                    while not done_ev.is_set():
+                        await session.cond.wait()
+                    if slot.cancelled:
+                        continue
+                    assert slot.result is not None
+                    return slot.result
+
+                break
 
             # 4. Out-of-order future seq -> buffer and wait for turn or gap_timeout_ms
             slot = PendingSlot(canonical=canonical)
@@ -120,7 +126,12 @@ class SessionManager:
                         except asyncio.TimeoutError:
                             pass
                 except BaseException:
+                    slot.cancelled = True
+                    slot.done_event.set()
                     session.pending.pop(seq, None)
+                    if not session.pending:
+                        session.gap_deadline = None
+                    session.cond.notify_all()
                     raise
 
             # Now seq == session.next_expected_seq; execute atomically under session.cond

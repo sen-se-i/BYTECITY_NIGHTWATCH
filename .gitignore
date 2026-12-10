@@ -2,6 +2,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 *.md
+!README.md
 *.pdf
 *.zip
 .venv/

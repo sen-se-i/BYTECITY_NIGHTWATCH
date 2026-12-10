@@ -98,14 +98,15 @@ def _extract_quotes(text: str) -> tuple[str, list[str]]:
     i = 0
     n = len(text)
     while i < n:
-        if text[i] == '"':
+        if text[i] in ('"', "\u201c"):
+            open_q = text[i]
             j = i + 1
             buf: list[str] = []
             while j < n:
                 if text[j] == "\\" and j + 1 < n:
                     buf.append(text[j + 1])
                     j += 2
-                elif text[j] == '"':
+                elif text[j] == '"' or (open_q == "\u201c" and text[j] == "\u201d"):
                     break
                 else:
                     buf.append(text[j])
@@ -157,15 +158,20 @@ def _parse_outcome_clause(outcome_raw: str) -> tuple[str, str, bool]:
 
 def _extract_stop_flag(full_norm: str) -> tuple[str, bool]:
     """Locate and strip the mandatory stop/continue phrase."""
+    lead = (
+        r"(?:(?:once|if|when|even if|after)\s+(?:that|it|this)\s+matches,?\s*"
+        r"|after matching,?\s*|after that,?\s*)?(?:and\s+|then\s+)?"
+    )
     stop_patterns = [
-        r"(?:once that matches,?\s*)?(?:and\s+)?don'?t check any further rules\.?",
-        r"(?:once that matches,?\s*)?(?:and\s+)?do not check any further rules\.?",
-        r"(?:once that matches,?\s*)?(?:and\s+)?stop checking(?: any further rules)?\.?",
+        lead + r"don'?t check any (?:further|more) rules\.?",
+        lead + r"do not check any (?:further|more) rules\.?",
+        lead + r"stop checking(?: any (?:further|more) rules)?\.?",
     ]
     cont_patterns = [
-        r"(?:once that matches,?\s*)?(?:and\s+)?keep checking(?: the)? rest(?: of the rules)?\.?",
-        r"(?:once that matches,?\s*)?(?:and\s+)?keep checking any further rules\.?",
-        r"(?:once that matches,?\s*)?(?:and\s+)?continue checking(?: the rest)?\.?",
+        lead + r"keep checking(?: the)? (?:rest|remaining rules)(?: of the rules)?\.?",
+        lead + r"keep checking any (?:further|more) rules\.?",
+        lead + r"keep checking further rules\.?",
+        lead + r"continue checking(?: the rest| remaining rules)?\.?",
     ]
 
     for pat in stop_patterns:
@@ -188,36 +194,46 @@ def _split_condition_and_outcome(text_no_stop: str) -> tuple[str, str]:
     s = text_no_stop.strip().rstrip(". ,;")
     lower = s.lower()
 
-    # Case 1: Condition first ("If ..., [then] <approve|hold|decline> ...")
-    if lower.startswith("if ") or lower.startswith("when "):
-        start_idx = 3 if lower.startswith("if ") else 5
-        # Try explicit ", then " or " then " before an outcome verb
+    # Case 1: Condition first ("If/When/Whenever ..., [then] <approve|hold|decline> ...")
+    if lower.startswith("if ") or lower.startswith("when ") or lower.startswith("whenever "):
+        if lower.startswith("if "):
+            start_idx = 3
+        elif lower.startswith("when "):
+            start_idx = 5
+        else:
+            start_idx = 9
+        # Try explicit ", then " or " then " before an outcome verb (or freeze-first outcome)
         m_then = re.search(
-            r",?\s*\bthen\s+(?=(?:approve|hold|decline)\b)", s[start_idx:], flags=re.IGNORECASE
+            r",?\s*\bthen\s+(?=(?:approve|hold|decline|freeze\s+the\s+account\s+and\s+(?:approve|hold|decline))\b)",
+            s[start_idx:],
+            flags=re.IGNORECASE,
         )
         if m_then:
-            cond = s[start_idx : start_idx + m_then.start()].strip(" ,.;")
-            out = s[start_idx + m_then.end() :].strip(" ,.;")
+            cond = s[start_idx : start_idx + m_then.start()].strip(" ,.;:")
+            out = s[start_idx + m_then.end() :].strip(" ,.;:")
             return cond, out
 
-        # Try boundary before ", approve/hold/decline" or ". approve/hold/decline"
+        # Try boundary before ", approve/hold/decline" or ". approve/hold/decline" or ": approve/hold/decline"
         m_verb = re.search(
-            r"(?:,\s*|\.\s*)(?=(?:approve|hold|decline)\s+(?:it|the\b))",
+            r"(?:,\s*|\.\s*|:\s*)(?=(?:(?:approve|hold|decline)\s+(?:it|the\b)|freeze\s+the\s+account\s+and\s+(?:approve|hold|decline)\b))",
             s[start_idx:],
             flags=re.IGNORECASE,
         )
         if m_verb:
-            cond = s[start_idx : start_idx + m_verb.start()].strip(" ,.;")
-            out = s[start_idx + m_verb.end() :].strip(" ,.;")
+            cond = s[start_idx : start_idx + m_verb.start()].strip(" ,.;:")
+            out = s[start_idx + m_verb.end() :].strip(" ,.;:")
             return cond, out
 
-    # Case 2: Outcome first ("Decline it as ... when/if ...")
-    m_first_out = re.match(r"^(?:approve|hold|decline)\b", lower)
+    # Case 2: Outcome first ("Decline it as ... when/whenever/if ...")
+    m_first_out = re.match(
+        r"^(?:approve|hold|decline|freeze\s+the\s+account\s+and\s+decline)\b",
+        lower,
+    )
     if m_first_out:
-        m_sep = re.search(r"(?:,\s*|\s+)(?:when|if)\s+", s, flags=re.IGNORECASE)
+        m_sep = re.search(r"(?:,\s*|\s+)(?:whenever|when|if)\s+", s, flags=re.IGNORECASE)
         if m_sep:
-            out = s[: m_sep.start()].strip(" ,.;")
-            cond = s[m_sep.end() :].strip(" ,.;")
+            out = s[: m_sep.start()].strip(" ,.;:")
+            cond = s[m_sep.end() :].strip(" ,.;:")
             return cond, out
 
     raise NightWatchError(422, "COMPILATION_FAILED")
@@ -266,7 +282,11 @@ _OR_NON_CONJ_FOLLOW = re.compile(
 _AND_NON_CONJ_FOLLOW = re.compile(r"^(?:above)\b", flags=re.IGNORECASE)
 
 _NEW_CLAUSE_LOOKAHEAD = re.compile(
-    r"^(?:on top of|also|it is not|it's not|both\b|either\b|all of\b|any (?:one )?of\b|at least one of\b|the\b|it(?:'s| is)\b|this\b|their\b|counterparty\.|event\.|account\.|txn\.|f\.|(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:things|conditions|facts|criteria|checks)\b)",
+    r"^(?:on top of|also|it is not|it's not|both\b|either\b|all of\b|any (?:one )?of\b|at least one of\b|"
+    r"whether\b|what\b|customer(?:'s|s)?\b|the\b|it(?:'s| is)\b|this\b|their\b|"
+    r"an?\s+(?:transfer|login|mfs|card|bill|sim|device|password|beneficiary|outgoing|elderly|student|salaried|business)\b|"
+    r"counterparty\.|event\.|account\.|txn\.|f\.|"
+    r"(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:things|conditions|facts|criteria|checks)\b)",
     flags=re.IGNORECASE,
 )
 
@@ -282,7 +302,10 @@ def _inside_open_list_clause(prefix_lower: str, trailing_lower: str) -> bool:
         after_last_list,
     ):
         return False
-    return not bool(_NEW_CLAUSE_LOOKAHEAD.match(trailing_lower.lstrip()))
+    t_strip = trailing_lower.lstrip()
+    if re.match(r"^(?:the string|the number|the boolean)\b", t_strip):
+        return True
+    return not bool(_NEW_CLAUSE_LOOKAHEAD.match(t_strip))
 
 
 def _split_top_level(s: str, mode: str) -> list[str]:
@@ -319,21 +342,43 @@ def _split_top_level(s: str, mode: str) -> list[str]:
             continue
         if w == "both" and "on top of" in head[-15:]:
             continue
+        if w == "both" and mode == "AND" and "case that" not in head[-15:]:
+            continue
+        if w == "either" and mode == "OR" and "case that" not in head[-15:]:
+            continue
         events.append((wm.start(), w))
+
+    nested_colon_spans: list[tuple[int, int]] = []
+    if mode in ("COMMA_AND", "COMMA_OR"):
+        colon_re = re.compile(
+            r"\b(?:all of these|all of the following|any (?:one )?of these|any of the following|at least one of these|one of these|"
+            r"(?:all\s+)?(?:two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(?:things|conditions|facts|criteria|checks)(?:\s+(?:come together|hold|are true|are met))?)\s*:",
+            flags=re.IGNORECASE,
+        )
+        for cm in colon_re.finditer(lower):
+            if cm.start() == 0 or re.search(r"\b(?:is|are|contains?)\s+$", lower[: cm.start()]):
+                continue
+            semi_pos = lower.find(";", cm.end())
+            nested_colon_spans.append((cm.end(), semi_pos if semi_pos != -1 else len(lower)))
 
     split_spans: list[tuple[int, int]] = []
     for m in matches:
-        sep_text = m.group(0).strip(" ,;").lower()
+        sep_raw = m.group(0)
+        sep_text = sep_raw.strip(" ,;").lower()
         tail = lower[m.end() :].lstrip()
         prefix = lower[: m.start()]
 
+        if re.match(r"^which\s+is\s+(?:never|always)\s+true\b", tail):
+            continue
         if sep_text in ("or", ", or") and _OR_NON_CONJ_FOLLOW.match(tail):
             continue
-        if sep_text in ("or", "and") and _NOUN_TAIL.search(prefix.rstrip()) and _NOUN_HEAD.match(tail):
+        if sep_text in ("or", "and", "") and _NOUN_TAIL.search(prefix.rstrip()) and _NOUN_HEAD.match(tail):
             continue
         if sep_text == "and" and _AND_NON_CONJ_FOLLOW.match(tail):
             continue
         if _inside_open_list_clause(prefix, tail):
+            continue
+        if ";" not in sep_raw and any(ns <= m.start() < ne for ns, ne in nested_colon_spans):
             continue
 
         both_open = 0
@@ -351,14 +396,10 @@ def _split_top_level(s: str, mode: str) -> list[str]:
                 either_open -= 1
 
         if mode in ("AND", "COMMA_AND"):
-            if either_open > 0:
-                continue
-            if mode == "COMMA_AND" and both_open > 0:
+            if either_open > 0 or both_open > 0:
                 continue
         else:
-            if both_open > 0:
-                continue
-            if mode == "COMMA_OR" and either_open > 0:
+            if both_open > 0 or either_open > 0:
                 continue
 
         split_spans.append((m.start(), m.end()))
@@ -438,10 +479,14 @@ def _parse_value_list(raw: str, quotes: list[str]) -> list[Any]:
     s = raw.strip(" ,.;:")
     if re.search(r"\bempty list of values\b", s.lower()):
         return []
+    # Shield age-band phrases containing "or"/"and" before splitting list items
+    s = re.sub(r"\b60 or more\b", "__AGE60_OR__", s, flags=re.IGNORECASE)
+    s = re.sub(r"\b60 and above\b", "__AGE60_AND__", s, flags=re.IGNORECASE)
     # Split on ', or ', ', and ', ',', ' or ', ' and '
     raw_items = re.split(r"\s*,\s*(?:or|and)\s+|\s*,\s*|\s+(?:or|and)\s+", s)
     values: list[Any] = []
     for item in raw_items:
+        item = item.replace("__AGE60_OR__", "60 or more").replace("__AGE60_AND__", "60 and above")
         item = item.strip(" ,.;:")
         if not item:
             continue
@@ -461,8 +506,11 @@ _EXCLUDES_CURRENT = re.compile(
 )
 _INCLUDES_CURRENT = re.compile(
     r"\b(?:including (?:this|the current|the present|it)|"
-    r"(?:this|the current) (?:one|event)(?: also)? (?:is )?(?:included|counts?|counted)|"
-    r"also counts?|counts too|counting this|current event included)\b"
+    r"(?:this|the current) (?:one|event|transfer|payment|cash-?out)(?: also)? (?:is )?(?:included|counts?|counted)|"
+    r"(?:with )?(?:this|the current) (?:one|event|transfer|payment|cash-?out) included|"
+    r"also counts?|counts? too|counting (?:this|the current)|"
+    r"current (?:one|event|transfer|payment|cash-?out) (?:is )?included|"
+    r"as well as (?:this|the current) (?:one|event|transfer|payment|cash-?out))\b"
 )
 
 
@@ -472,7 +520,9 @@ def _includes_current(low: str) -> bool:
     return bool(_INCLUDES_CURRENT.search(low))
 
 
-def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool | None]:
+def _map_phrase_to_keyword(
+    subj_raw: str, full_low: str = "", raw_ctx: str = ""
+) -> tuple[str, bool | None]:
     """Map an English fact/feature subject phrase to exact §2 keyword.
 
     Returns (keyword, optional_implied_bool_value).
@@ -480,7 +530,10 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
     # Strip parenthetical notes like "(transfers, MFS cash-outs, card payments or bill payments)"
     s_no_paren = re.sub(r"\([^)]*\)", " ", subj_raw)
     low = re.sub(r"\s+", " ", s_no_paren).strip().lower()
+    raw_low = re.sub(r"\s+", " ", subj_raw).strip().lower()
     ctx = full_low or low
+    inc_ctx = raw_ctx or full_low or raw_low
+    paren_low = raw_ctx or raw_low
 
     # 1. Explicit code-name safety check (just in case a phrase already holds keyword)
     m_code = re.search(r"\b(f\.[a-z0-9_]+|event\.[a-z0-9_.]+|account\.balance|txn\.[a-z0-9_]+|counterparty\.[a-z0-9_]+)\b", low)
@@ -509,7 +562,7 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
             return "counterparty.confirmed_fraud", False
         return "counterparty.confirmed_fraud", True
 
-    if ("never paid before" in low or "new payee" in low or "first time paying" in low or "never sent money to" in low or "payee is new" in low) and not re.search(r"\b(?:sum|total|number of|largest|how many|maximum)\b", low):
+    if ("never paid before" in low or "new payee" in low or "first time paying" in low or "never sent money to" in low or "payee is new" in low or "payee is not new" in low) and not re.search(r"\b(?:sum|total|number of|largest|how many|maximum)\b", low):
         if "not " in low:
             return "counterparty.is_new", False
         return "counterparty.is_new", True
@@ -526,6 +579,28 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
     win_match = re.search(r"\b(\d+)\s*(?:minutes?|mins?)\b", low)
     win = int(win_match.group(1)) if win_match else None
 
+    out_kinds = sum(
+        1
+        for pat in (
+            r"\btransfers?\b",
+            r"\bmfs\b|\bcash-?outs?\b",
+            r"\bcard payments?\b",
+            r"\bbill payments?\b",
+        )
+        if re.search(pat, paren_low)
+    )
+    is_four_outgoing = ("outgoing" in paren_low) or (out_kinds >= 3)
+    is_failed_login = (
+        "failed" in low
+        or "unsuccessful" in low
+        or "did not work" in low
+        or "didn't work" in low
+        or "did not succeed" in low
+        or "didn't succeed" in low
+        or "success equals false" in low
+        or "success is false" in low
+    )
+
     # Minutes since features
     if (
         "minutes ago" in ctx
@@ -541,17 +616,17 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
             return "f.mins_since_device_change", None
         if "password reset" in low or "reset password" in low or "password was reset" in low:
             return "f.mins_since_reset", None
-        if "failed" in low and "log" in low:
+        if is_failed_login and "log" in low:
             return "f.mins_since_fail", None
         if ("successful" in low or "succeeded" in low or "worked" in low) and "log" in low:
             return "f.mins_since_login", None
         if "log" in low:
             return "f.mins_since_login", None
-        if "outgoing" in low or "out payment" in low or "last payment" in low:
+        if is_four_outgoing or "out payment" in low or "last payment" in low:
             return "f.mins_since_out", None
 
     # Latest earlier value features
-    if "latest" in low or "last" in low or "previous" in low or "most recent" in low:
+    if "latest" in low or "last" in low or "previous" in low or "most recent" in low or "prior" in low:
         if "memo" in low or "note" in low:
             if "mfs" in low or "cash-out" in low or "cashout" in low:
                 return "f.last_out_memo", None
@@ -564,7 +639,7 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
             return "f.new_device", None
 
     # Failed logins
-    if ("failed" in low and ("log in" in low or "login" in low)) or "failed_logins" in low or "failed_25m" in low:
+    if (is_failed_login and ("log in" in low or "login" in low)) or "failed_logins" in low or "failed_25m" in low:
         if "same device" in low or "this device" in low or "from the device" in low:
             if win in (None, 30):
                 return "f.dev_fail_30m", None
@@ -586,7 +661,7 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
 
     # Payee / counterparty sender count features
     if ("payee" in low or "same payee" in low or "recipient" in low) and ("senders" in low or "payers" in low or "different account" in low or "distinct account" in low or "accounts" in low):
-        if _includes_current(low):
+        if _includes_current(inc_ctx):
             if win == 15:
                 return "f.senders_15m", None
             if win == 30:
@@ -601,6 +676,41 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
             if win == 60:
                 return "f.payers_60m", None
 
+    # Outgoing new payee sum 90m (check BEFORE general outgoing sum & individual transfer checks)
+    if ("sum" in low or "total" in low) and ("new payee" in low or "never paid" in low or "first_seen" in low or "first seen" in low or "first-seen" in low):
+        if win in (None, 90):
+            return "f.out_new_sum_90m", None
+
+    # Outgoing 4-type sum & count features (MUST run BEFORE individual card/MFS/bill checks!)
+    is_sum_phrase = (
+        "sum" in low
+        or "total amount" in low
+        or "total outgoing" in low
+        or "spent" in low
+        or ("total" in low and "number" not in low and "count" not in low and ("amount" in low or is_four_outgoing))
+    )
+    if is_sum_phrase and (is_four_outgoing or ("outgoing" in low and "amount" in low)):
+        if _includes_current(inc_ctx):
+            if win in (None, 30):
+                return "f.out_sum_30m_inc", None
+        elif win in (15, 30, 60, 90):
+            return f"f.out_sum_{win}m", None
+
+    is_non_count_agg = (
+        "sum" in low
+        or "total amount" in low
+        or "largest" in low
+        or "maximum" in low
+        or "max" in low
+        or "average" in low
+        or "distinct" in low
+        or "different" in low
+    )
+    if is_four_outgoing and not is_non_count_agg and win in (10, 15, 20, 25, 30, 60):
+        if win == 60:
+            return "f.out_cnt_60m", None
+        return f"f.out_count_{win}m", None
+
     # Card features
     if "card payment" in low or "same card" in low or "this card" in low:
         if "largest" in low or "maximum" in low or "biggest" in low or "max" in low:
@@ -611,14 +721,15 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
         elif "100" in low or "small" in low:
             if win in (None, 10):
                 return "f.small_card_10m", None
-        elif win == 5:
-            return "f.card_cnt_5m", None
-        elif win == 10:
-            return "f.card_count_10m", None
-        elif win == 15:
-            return "f.card_txn_15m", None
-        elif win == 30:
-            return "f.card_30m", None
+        elif not is_non_count_agg:
+            if win == 5:
+                return "f.card_cnt_5m", None
+            if win == 10:
+                return "f.card_count_10m", None
+            if win == 15:
+                return "f.card_txn_15m", None
+            if win == 30:
+                return "f.card_30m", None
 
     # MFS cash-out features
     if "agent" in low and ("different" in low or "distinct" in low or "number of" in low or "how many" in low):
@@ -628,14 +739,15 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
         if "largest" in low or "maximum" in low or "max" in low:
             if win in (None, 45):
                 return "f.cash_max_45m", None
-        elif win == 60 or (win is None and "customer" in low):
-            return "f.cash_count_60m", None
-        elif win == 10 or (win is None and "account" in low):
-            return "f.cashouts_10m", None
+        elif not is_non_count_agg:
+            if win == 60 or (win is None and "customer" in low):
+                return "f.cash_count_60m", None
+            if win == 10 or (win is None and "account" in low):
+                return "f.cashouts_10m", None
 
     # Bill pay feature
     if "bill payment" in low or "bill payments" in low:
-        if win == 20 or (win is None and ("number of" in low or "how many" in low or "earlier" in low)):
+        if not is_non_count_agg and (win == 20 or (win is None and ("number of" in low or "how many" in low or "earlier" in low))):
             return "f.bills_20m", None
 
     # Transfer max 60m
@@ -648,43 +760,38 @@ def _map_phrase_to_keyword(subj_raw: str, full_low: str = "") -> tuple[str, bool
         if "outgoing" not in low and win in (None, 60):
             return "f.cust_amt_60m", None
 
-    # Outgoing new payee sum 90m
-    if ("sum" in low or "total" in low) and ("new payee" in low or "never paid" in low or "first_seen" in low):
-        if win in (None, 90):
-            return "f.out_new_sum_90m", None
-
-    # Outgoing sum features
-    if ("sum" in low or "total amount" in low or "total outgoing" in low or "spent" in low) and ("outgoing" in low or "amount" in low):
-        if _includes_current(low):
-            if win in (None, 30):
-                return "f.out_sum_30m_inc", None
-        elif win in (15, 30, 60, 90):
-            return f"f.out_sum_{win}m", None
-
-    # Outgoing count features
-    if ("outgoing" in low or "sent" in low) and (win in (10, 15, 20, 25, 30, 60)):
-        if win == 60:
-            return "f.out_cnt_60m", None
-        return f"f.out_count_{win}m", None
+    # Strict guard (§1.6 item 5): any windowed, aggregated, or undefined-metric phrase MUST NOT fall through to event.*
+    if win is not None or re.search(
+        r"\b(?:minutes?\s+(?:since|ago|before)|mins?\s+(?:since|ago|before)|"
+        r"number of|how many|count of|sum of|total amount|largest|maximum|distinct|"
+        r"different\s+(?:devices|agents|customers|accounts|senders|payers)|"
+        r"risk score|credit score|score|ratio|velocity|success rate|failure rate|"
+        r"earlier\s+(?:transfers?|logins?|card|bill|mfs|cash-?out|outgoing|payments?))\b",
+        raw_low,
+    ):
+        slug = re.sub(r"[^a-z0-9]+", "_", low).strip("_") or "unknown"
+        return f"__unknown__.{slug}", None
 
     # 4. Event fields (event.*)
     if "event type" in low or "kind of event" in low or low in {"it", "this event", "the event", "the transaction"}:
         return "event.type", None
     if "amount" in low and "monthly" not in low:
         return "event.amount", None
+
+    # Customer fields (check even if "customer" is phrased as "their ...")
+    if "home geo" in low or "usual city" in low or "home city" in low or "usual district" in low or "home district" in low:
+        return "event.customer.home_geo", None
+    if "account age" in low or "account was opened" in low or "days since the customer's account" in low or "days since the account was opened" in low:
+        return "event.customer.account_age_days", None
+    if "last active" in low or "last activity" in low:
+        return "event.customer.last_active_days", None
+    if "average monthly" in low or "avg monthly" in low or "monthly outgoing" in low:
+        return "event.customer.avg_monthly_out", None
+    if "segment" in low:
+        return "event.customer.segment", None
+    if "age band" in low or "age group" in low or "aged" in low:
+        return "event.customer.age_band", None
     if "customer" in low:
-        if "segment" in low:
-            return "event.customer.segment", None
-        if "age band" in low or "age group" in low or "aged" in low:
-            return "event.customer.age_band", None
-        if "account age" in low or "account was opened" in low or "days since the customer's account" in low:
-            return "event.customer.account_age_days", None
-        if "last active" in low or "last activity" in low:
-            return "event.customer.last_active_days", None
-        if "average monthly" in low or "avg monthly" in low or "monthly outgoing" in low:
-            return "event.customer.avg_monthly_out", None
-        if "home geo" in low or "usual city" in low or "home city" in low or "usual district" in low:
-            return "event.customer.home_geo", None
         if "customer id" in low or "customer's id" in low or low == "the customer":
             return "event.customer.id", None
 
@@ -769,6 +876,11 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
     )
 
     # Special shorthand boolean facts without explicit comparison operator
+    if re.search(r"\b(?:payee|counterparty)\s+is\s+not\s+new\b", low):
+        return {"fact": "counterparty.is_new", "op": "eq", "value": False}
+    if re.search(r"\b(?:payee|counterparty)\s+is\s+new\b", low):
+        return {"fact": "counterparty.is_new", "op": "eq", "value": True}
+
     if not has_explicit_op:
         if re.search(r"\bpaid before\b", low) and not re.search(r"\bnever\b", low):
             return {"fact": "counterparty.is_new", "op": "eq", "value": False}
@@ -795,14 +907,29 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
         if cand in _EVENT_TYPE_PHRASES:
             return {"fact": "event.type", "op": "eq", "value": _EVENT_TYPE_PHRASES[cand]}
 
-    # Natural English phrasing for enum shortcuts without "is" or age_band "aged 60 or more"
-    m_rail = re.match(r"^(?:it(?:'s| is) |the transfer is )?(?:sent (?:by|over|via)|on) (npsb|beftn|rtgs|internal)$", low)
+    # Natural English phrasing for enum shortcuts without "is" or age_band "aged ..."
+    m_rail = re.match(
+        r"^(?:it(?:'s| is) (?:a transfer )?|this (?:event |transfer )?is (?:a transfer )?|the transfer is )?(?:sent (?:by|over|via)|on) (npsb|beftn|rtgs|internal)$",
+        low,
+    )
     if m_rail:
         return {"fact": "event.rail", "op": "eq", "value": m_rail.group(1).upper()}
-    if re.match(r"^(?:the customer(?: is|'s age band is|'s age group is)?\s+)?aged 60 or more$", low):
-        return {"fact": "event.customer.age_band", "op": "eq", "value": "60+"}
-    if re.match(r"^(?:the customer is |an? )?elderly(?: customer)?$", low):
-        return {"fact": "event.customer.segment", "op": "eq", "value": "ELDERLY"}
+    m_age = re.match(
+        r"^(?:the customer(?: is|'s age band is|'s age group is)?\s+)?aged\s+(18-25|18 to 25|26-35|26 to 35|36-45|36 to 45|46-59|46 to 59|60\+|60 or more|60 and above)$",
+        low,
+    )
+    if m_age:
+        return {"fact": "event.customer.age_band", "op": "eq", "value": _ENUM_PHRASES[m_age.group(1)]}
+    m_seg = re.match(
+        r"^(?:the customer is |customer is |they are |an? )?(not )?(?:an? )?(student|students|salaried|business|elderly|expat family|general)(?: customer| customers)?$",
+        low,
+    )
+    if m_seg:
+        return {
+            "fact": "event.customer.segment",
+            "op": "neq" if m_seg.group(1) else "eq",
+            "value": _ENUM_PHRASES[m_seg.group(2)],
+        }
     if re.match(r"^(?:the )?(?:card payment |card )?(?:entry mode |was )?(?:used |made )?(online|at pos|pos|at a point of sale)$", low):
         val = "ONLINE" if "online" in low else "POS"
         return {"fact": "event.entry_mode", "op": "eq", "value": val}
@@ -811,7 +938,7 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
     # 1. is_missing
     m = re.match(r"^(.+?)\s+(?:is missing or null|is null or missing|is missing|is null|are missing or null)$", s_no_paren, flags=re.IGNORECASE)
     if m:
-        kw, _ = _map_phrase_to_keyword(m.group(1))
+        kw, _ = _map_phrase_to_keyword(m.group(1), raw_ctx=s.lower())
         return {"fact": kw, "op": "is_missing", "value": None}
 
     # 2. contains_any
@@ -821,7 +948,7 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
         flags=re.IGNORECASE,
     )
     if m:
-        kw, _ = _map_phrase_to_keyword(m.group(1))
+        kw, _ = _map_phrase_to_keyword(m.group(1), raw_ctx=s.lower())
         vals = _parse_value_list(m.group(2), quotes)
         return {"fact": kw, "op": "contains_any", "value": [str(v) for v in vals]}
 
@@ -832,7 +959,7 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
         flags=re.IGNORECASE,
     )
     if m:
-        kw, _ = _map_phrase_to_keyword(m.group(1))
+        kw, _ = _map_phrase_to_keyword(m.group(1), raw_ctx=s.lower())
         vals = _parse_value_list(m.group(2), quotes)
         return {"fact": kw, "op": "not_in", "value": vals}
 
@@ -843,7 +970,7 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
         flags=re.IGNORECASE,
     )
     if m:
-        kw, _ = _map_phrase_to_keyword(m.group(1))
+        kw, _ = _map_phrase_to_keyword(m.group(1), raw_ctx=s.lower())
         vals = _parse_value_list(m.group(2), quotes)
         return {"fact": kw, "op": "in", "value": vals}
 
@@ -851,30 +978,51 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
     # "... has failed to log in 2 or more times in the 45 minutes before this event",
     # "... has already sent 1 or more outgoing payments ... in the 10 minutes before this one")
     num_boundary_patterns: list[tuple[str, str]] = [
-        (r"(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?\s+(?:or more|or higher|or greater|or older)", "gte"),
-        (r"at least\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "gte"),
-        (r"(?:is\s+)?(?:>=|greater than or equal to)\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?", "gte"),
-        (r"(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?\s+(?:or less|or fewer|or lower|or smaller)", "lte"),
-        (r"(?:no more than|at most|<=|less than or equal to)\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "lte"),
-        (r"(?:more than|greater than|exceeds|exceed|higher than|older than|>)\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "gt"),
-        (r"(?:less than|fewer than|smaller than|<)\s+(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "lt"),
+        (r"(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?\s+(?:or more|or higher|or greater|or older)", "gte"),
+        (r"at least\s+(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "gte"),
+        (r"(?:is\s+)?(?:>=|greater than or equal to)\s+(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?", "gte"),
+        (r"(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?\s+(?:or less|or fewer|or lower|or smaller)", "lte"),
+        (r"(?:no more than|at most|<=|less than or equal to)\s+(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "lte"),
+        (r"(?:more than|greater than|exceeds|exceed|higher than|older than|>)\s+(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "gt"),
+        (r"(?:less than|fewer than|smaller than|<)\s+(?:the number\s+)?(-?\d+)\s*(?:taka|bdt|minutes?|mins?|days?|times?|percent|%)?(?:\s+ago)?", "lt"),
     ]
+    intrinsic_patterns = [
+        r"(?:with(?:\s+(?:an?|the))?(?:\s+event\.)?\s+amount(?:\s+(?:of|is))?|whose(?:\s+event\.)?\s+amount\s+(?:is|was))\s+(?:at\s+least\s+10000(?:\s*(?:taka|bdt))?|10000(?:\s*(?:taka|bdt))?\s+or\s+more)",
+        r"(?:with(?:\s+(?:an?|the))?(?:\s+event\.)?\s+amount(?:\s+(?:of|is))?|whose(?:\s+event\.)?\s+amount\s+(?:is|was))\s+(?:at\s+most\s+100(?:\s*(?:taka|bdt))?|no\s+more\s+than\s+100(?:\s*(?:taka|bdt))?|100(?:\s*(?:taka|bdt))?\s+or\s+less)",
+    ]
+    intr_masks: dict[str, str] = {}
+    s_masked = s_no_paren
+    for ipat in intrinsic_patterns:
+        def _repl_intr(im: re.Match[str]) -> str:
+            key = f"__INTR_{len(intr_masks)}__"
+            intr_masks[key] = im.group(0)
+            return key
+        s_masked = re.sub(ipat, _repl_intr, s_masked, flags=re.IGNORECASE)
+
     best = None
     for pat, op in num_boundary_patterns:
-        for cand in re.finditer(pat, s_no_paren, flags=re.IGNORECASE):
+        for cand in re.finditer(pat, s_masked, flags=re.IGNORECASE):
             key = (cand.end(), -cand.start())
             if best is None or key > best[0]:
                 best = (key, op, cand)
+    used_src = s_masked
+    if best is None and intr_masks:
+        used_src = s_no_paren
+        for pat, op in num_boundary_patterns:
+            for cand in re.finditer(pat, s_no_paren, flags=re.IGNORECASE):
+                key = (cand.end(), -cand.start())
+                if best is None or key > best[0]:
+                    best = (key, op, cand)
     if best is not None:
         op, mb = best[1], best[2]
         if mb:
             val = int(mb.group(1))
-            # Check if the number is actually a boundary vs the window! If removing it still lets us map the feature+window, use it.
-            # Guard: don't accidentally match "the 45 minutes before this event" -> those don't follow "at least" / "or more" anyway!
-            subj_part = (s_no_paren[: mb.start()] + " " + s_no_paren[mb.end() :]).strip()
+            subj_part = (used_src[: mb.start()] + " " + used_src[mb.end() :]).strip()
+            for ik, iv in intr_masks.items():
+                subj_part = subj_part.replace(ik, iv)
             # Clean leftover connecting verbs like "is" or "was" at end
             subj_part = re.sub(r"\b(?:is|are|was|were)\s*$", "", subj_part, flags=re.IGNORECASE).strip()
-            kw, _ = _map_phrase_to_keyword(subj_part, full_low=low)
+            kw, _ = _map_phrase_to_keyword(subj_part, full_low=low, raw_ctx=s.lower())
             return {"fact": kw, "op": op, "value": val}
 
     # 6. neq
@@ -884,7 +1032,7 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
         flags=re.IGNORECASE,
     )
     if m:
-        kw, _ = _map_phrase_to_keyword(m.group(1))
+        kw, _ = _map_phrase_to_keyword(m.group(1), raw_ctx=s.lower())
         val = _parse_value_token(m.group(2), quotes, expect_text=True)
         return {"fact": kw, "op": "neq", "value": val}
 
@@ -901,7 +1049,7 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
             flags=re.IGNORECASE,
         )
     if m:
-        kw, implied = _map_phrase_to_keyword(m.group(1))
+        kw, implied = _map_phrase_to_keyword(m.group(1), raw_ctx=s.lower())
         val = _parse_value_token(m.group(2), quotes, expect_text=True)
         if implied is False and isinstance(val, bool):
             val = not val
@@ -913,16 +1061,16 @@ def _parse_leaf(clause: str, quotes: list[str]) -> dict[str, Any]:
 
 def _parse_condition(text: str, quotes: list[str]) -> dict[str, Any]:
     s = text.strip(" ,.;")
+    s = re.sub(
+        r"^(?:on top of (?:that|both of those|all of that)|also)\s*,?\s*",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    ).strip(" ,.;")
     if not s:
         raise NightWatchError(422, "COMPILATION_FAILED")
 
     low = s.lower()
-
-    # Empty lists (§1.7 Lists)
-    if "empty list of conditions" in low:
-        if "never true" in low or "any of" in low or "any one of" in low:
-            return {"any": []}
-        return {"all": []}
 
     # Top-level explicit "all of these:" / "any one of these:" / "N things ...:"
     m_all_colon = re.match(
@@ -993,6 +1141,12 @@ def _parse_condition(text: str, quotes: list[str]) -> dict[str, Any]:
         sub_parts = _split_top_level(inner, "OR")
         if len(sub_parts) > 1:
             return {"any": [_parse_condition(p, quotes) for p in sub_parts]}
+
+    # Empty lists (§1.7 Lists)
+    if "empty list of conditions" in low:
+        if "never true" in low or "any of" in low or "any one of" in low:
+            return {"any": []}
+        return {"all": []}
 
     return _parse_leaf(s, quotes)
 
