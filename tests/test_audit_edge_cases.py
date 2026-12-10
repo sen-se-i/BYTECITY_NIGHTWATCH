@@ -387,6 +387,65 @@ def test_cancelled_ooo_waiter_does_not_crash_duplicate_waiter() -> None:
     _run(run())
 
 
+def test_multiple_matched_rules_reason_codes_only_from_winning_decision() -> None:
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            rules = [
+                {
+                    "id": "R-1-APPROVE",
+                    "priority": 10,
+                    "enabled": True,
+                    "text": "If the amount is 100 or more, approve it with no fraud reason, and keep checking the rest.",
+                },
+                {
+                    "id": "R-2-HOLD",
+                    "priority": 20,
+                    "enabled": True,
+                    "text": "If the amount is 1000 or more, hold it for the analysts as mule activity, and keep checking the rest.",
+                },
+                {
+                    "id": "R-3-DECLINE",
+                    "priority": 30,
+                    "enabled": True,
+                    "text": "If the amount is 50000 or more, decline it as an account takeover, and keep checking the rest.",
+                },
+                {
+                    "id": "R-4-DECLINE",
+                    "priority": 40,
+                    "enabled": True,
+                    "text": "If the payee is new, decline it as card testing, and don't check any further rules.",
+                },
+            ]
+            r1 = await client.post("/decide", json=_session_start("S-MULTI", rules=rules))
+            assert r1.status_code == 200
+
+            # Matches R-1 (APPROVE), R-2 (HOLD: MULE_ACTIVITY), R-3 (DECLINE: ACCOUNT_TAKEOVER), R-4 (DECLINE: CARD_TESTING)
+            # Winning decision is DECLINE -> reason_codes must only include DECLINE reasons in eval order!
+            tr = {
+                "session_id": "S-MULTI",
+                "seq": 2,
+                "ts": "2026-12-10T22:05:00+06:00",
+                "received_at": "2026-12-10T22:05:00+06:00",
+                "type": "TRANSFER",
+                "customer": _cust(),
+                "account_id": "A-1",
+                "amount": 50000,
+                "rail": "NPSB",
+                "device_id": "D-1",
+                "geo": "Dhaka",
+                "counterparty": {"account_id": "X-1", "bank": "B", "name": "N", "first_seen": None},
+            }
+            r2 = await client.post("/decide", json=tr)
+            assert r2.status_code == 200
+            b2 = r2.json()
+            assert b2["decision"] == "DECLINE"
+            assert b2["matched_rules"] == ["R-1-APPROVE", "R-2-HOLD", "R-3-DECLINE", "R-4-DECLINE"]
+            assert b2["reason_codes"] == ["ACCOUNT_TAKEOVER", "CARD_TESTING"]
+
+    _run(run())
+
+
 # ---------------------------------------------------------------------------
 # 3. Exhaustive window boundary checks for all 49 features
 # ---------------------------------------------------------------------------
@@ -543,7 +602,7 @@ def _brute_force_night(deliveries: list[dict[str, Any]]) -> list[tuple[int, dict
             mids = [r.id for r in matched]
             seen_rc: list[str] = []
             for r in matched:
-                if r.reason != "NONE" and r.reason not in seen_rc:
+                if r.decision == dec and r.reason != "NONE" and r.reason not in seen_rc:
                     seen_rc.append(r.reason)
             rcodes = seen_rc or ["NONE"]
             do_freeze = dec == "DECLINE" and any(r.decision == "DECLINE" and r.freeze for r in matched)

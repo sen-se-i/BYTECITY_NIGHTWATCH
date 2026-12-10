@@ -282,7 +282,7 @@ def process_event(ledger: BankLedger, ev: StoredEvent) -> dict[str, Any]:
         decision = max(matched_rules, key=lambda r: _DECISION_RANK[r.decision]).decision
         raw_reasons: list[str] = []
         for r in matched_rules:
-            if r.reason not in raw_reasons:
+            if r.decision == decision and r.reason not in raw_reasons:
                 raw_reasons.append(r.reason)
         non_none = [rc for rc in raw_reasons if rc != "NONE"]
         reason_codes = non_none if non_none else ["NONE"]
